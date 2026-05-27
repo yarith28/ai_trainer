@@ -3,6 +3,32 @@ const panels = document.querySelectorAll(".tab-panel");
 const pickerButtons = document.querySelectorAll(".picker-button");
 const presetButtons = document.querySelectorAll(".preset-button");
 
+const newJobButton = document.querySelector("#newJobButton");
+const jobCount = document.querySelector("#jobCount");
+const jobsList = document.querySelector("#jobsList");
+const jobDetail = document.querySelector("#jobDetail");
+const selectedJobName = document.querySelector("#selectedJobName");
+const selectedJobStatus = document.querySelector("#selectedJobStatus");
+const selectedJobUpdated = document.querySelector("#selectedJobUpdated");
+const openJobButton = document.querySelector("#openJobButton");
+const runJobButton = document.querySelector("#runJobButton");
+const stopJobButton = document.querySelector("#stopJobButton");
+const duplicateJobButton = document.querySelector("#duplicateJobButton");
+const deleteJobButton = document.querySelector("#deleteJobButton");
+const jobProgressBar = document.querySelector("#jobProgressBar");
+const jobIteration = document.querySelector("#jobIteration");
+const jobTrainLoss = document.querySelector("#jobTrainLoss");
+const jobValLoss = document.querySelector("#jobValLoss");
+const jobTestLoss = document.querySelector("#jobTestLoss");
+const jobTokensSec = document.querySelector("#jobTokensSec");
+const jobPeakMemory = document.querySelector("#jobPeakMemory");
+const jobElapsed = document.querySelector("#jobElapsed");
+const jobAdapter = document.querySelector("#jobAdapter");
+const jobRunStatus = document.querySelector("#jobRunStatus");
+const jobLogs = document.querySelector("#jobLogs");
+const jobCommandStatus = document.querySelector("#jobCommandStatus");
+const jobCommand = document.querySelector("#jobCommand");
+
 const form = document.querySelector("#runForm");
 const promptInput = document.querySelector("#prompt");
 const contextInput = document.querySelector("#context");
@@ -40,6 +66,7 @@ const totalTime = document.querySelector("#totalTime");
 const finishReason = document.querySelector("#finishReason");
 
 const trainForm = document.querySelector("#trainForm");
+const jobName = document.querySelector("#jobName");
 const trainModelDir = document.querySelector("#trainModelDir");
 const trainDataDir = document.querySelector("#trainDataDir");
 const adapterPath = document.querySelector("#adapterPath");
@@ -58,6 +85,7 @@ const maskPrompt = document.querySelector("#maskPrompt");
 const gradCheckpoint = document.querySelector("#gradCheckpoint");
 const testAfterTrain = document.querySelector("#testAfterTrain");
 const trainButton = document.querySelector("#trainButton");
+const saveRunJobButton = document.querySelector("#saveRunJobButton");
 const stopTrainButton = document.querySelector("#stopTrainButton");
 const clearTrainButton = document.querySelector("#clearTrainButton");
 const trainMonitor = document.querySelector("#trainMonitor");
@@ -124,6 +152,9 @@ let trainTimer = 0;
 let dataStartedAt = 0;
 let dataTimer = 0;
 let dataPreviewRows = [];
+let jobs = [];
+let selectedJobId = "";
+let editingJobId = "";
 
 const fieldHelp = {
   prompt: "The user question or instruction sent to the model.",
@@ -147,6 +178,7 @@ const fieldHelp = {
   dataMaxTokens: "Maximum tokens allowed when the model drafts examples for one chunk.",
   dataTemp: "Randomness for data generation. Use 0 for more stable examples.",
   overwriteData: "Replace existing train.jsonl, valid.jsonl, and test.jsonl files.",
+  jobName: "Saved training job name shown on the jobs page.",
   trainModelDir: "Base model to fine-tune with LoRA, DoRA, or full training.",
   trainDataDir: "Folder containing train.jsonl and valid.jsonl for fine-tuning.",
   adapterPath: "Folder where trained adapter weights and config are saved.",
@@ -345,6 +377,184 @@ function applyTrainingPreset(presetId) {
   presetStatus.textContent = preset.label;
 }
 
+function fillTrainingForm(job) {
+  const config = job?.config || {};
+  jobName.value = job?.name || "Coding-only LoRA";
+  trainModelDir.value = config.modelDir || "";
+  trainDataDir.value = config.dataDir || "data/finetune";
+  adapterPath.value = config.adapterPath || "adapters/domain-lora";
+  fineTuneType.value = config.fineTuneType || "lora";
+  optimizer.value = config.optimizer || "sgd";
+  trainIters.value = config.iters ?? 20;
+  batchSize.value = config.batchSize ?? 1;
+  learningRate.value = config.learningRate ?? 0.00001;
+  numLayers.value = config.numLayers ?? 1;
+  maxSeqLength.value = config.maxSeqLength ?? 256;
+  stepsPerReport.value = config.stepsPerReport ?? 5;
+  stepsPerEval.value = config.stepsPerEval ?? 20;
+  saveEvery.value = config.saveEvery ?? 20;
+  valBatches.value = config.valBatches ?? 1;
+  maskPrompt.checked = config.maskPrompt !== false;
+  gradCheckpoint.checked = config.gradCheckpoint !== false;
+  testAfterTrain.checked = config.testAfterTrain === true;
+  presetStatus.textContent = "Manual";
+  for (const button of presetButtons) {
+    button.classList.remove("active");
+  }
+}
+
+function statusLabel(status) {
+  return String(status || "draft").replace(/^./, (char) => char.toUpperCase());
+}
+
+function statusClass(status) {
+  return `status-${String(status || "draft").replace(/[^a-z0-9-]/gi, "").toLowerCase()}`;
+}
+
+function formatDate(value) {
+  if (!value) {
+    return "-";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "-";
+  }
+  return date.toLocaleString();
+}
+
+function renderJobsList() {
+  jobCount.textContent = jobs.length === 1 ? "1 job" : `${jobs.length} jobs`;
+  jobsList.textContent = "";
+
+  if (!jobs.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-state";
+    empty.textContent = "No saved jobs yet.";
+    jobsList.appendChild(empty);
+    return;
+  }
+
+  for (const job of jobs) {
+    const stats = job.latestRun?.stats || {};
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = `job-card ${selectedJobId === job.id ? "active" : ""}`;
+    card.dataset.jobId = job.id;
+
+    const title = document.createElement("strong");
+    title.textContent = job.name;
+    const meta = document.createElement("span");
+    meta.textContent = `${statusLabel(job.status)} - ${job.config?.adapterPath || "adapters/domain-lora"}`;
+    const configSummary = document.createElement("small");
+    configSummary.textContent = `model ${job.config?.modelDir || "default"} - data ${job.config?.dataDir || "data/finetune"}`;
+    const losses = document.createElement("small");
+    losses.textContent = `loss ${formatNumber(stats.train_loss, 3)} / val ${formatNumber(stats.val_loss, 3)} / test ${formatNumber(stats.test_loss, 3)} - elapsed ${
+      stats.total_seconds ? `${formatNumber(stats.total_seconds, 1)}s` : "-"
+    }`;
+    const updated = document.createElement("small");
+    updated.textContent = `updated ${formatDate(job.updatedAt)}`;
+
+    card.append(title, meta, configSummary, losses, updated);
+    if (job.latestRun?.error) {
+      const error = document.createElement("small");
+      error.className = "job-error";
+      error.textContent = `last error ${job.latestRun.error}`;
+      card.appendChild(error);
+    }
+    card.addEventListener("click", () => selectJob(job.id));
+    jobsList.appendChild(card);
+  }
+}
+
+function renderSelectedJob() {
+  const job = jobs.find((item) => item.id === selectedJobId);
+  const hasJob = Boolean(job);
+  jobDetail.classList.remove(
+    "status-draft",
+    "status-ready",
+    "status-running",
+    "status-complete",
+    "status-error",
+    "status-canceled"
+  );
+  openJobButton.disabled = !hasJob || job.status === "running";
+  runJobButton.disabled = !hasJob || job.status === "running";
+  stopJobButton.disabled = !hasJob || job.status !== "running";
+  duplicateJobButton.disabled = !hasJob;
+  deleteJobButton.disabled = !hasJob || job.status === "running";
+  runJobButton.textContent = hasJob && ["complete", "error", "canceled"].includes(job.status) ? "Retry" : "Run";
+
+  if (!job) {
+    selectedJobName.textContent = "Select a job";
+    selectedJobStatus.textContent = "Create or open a saved training job.";
+    selectedJobUpdated.textContent = "-";
+    jobProgressBar.value = 0;
+    jobIteration.textContent = "-";
+    jobTrainLoss.textContent = "-";
+    jobValLoss.textContent = "-";
+    jobTestLoss.textContent = "-";
+    jobTokensSec.textContent = "-";
+    jobPeakMemory.textContent = "-";
+    jobElapsed.textContent = "-";
+    jobAdapter.textContent = "-";
+    jobRunStatus.textContent = "Waiting";
+    jobLogs.textContent = "";
+    jobCommand.textContent = "";
+    jobCommandStatus.textContent = "Saved job";
+    return;
+  }
+
+  jobDetail.classList.add(statusClass(job.status));
+  const latestRun = job.latestRun || {};
+  const stats = latestRun.stats || {};
+  const total = Number(stats.total_iterations || 0);
+  const iteration = Number(stats.iteration || 0);
+
+  selectedJobName.textContent = job.name;
+  selectedJobStatus.textContent = statusLabel(job.status);
+  selectedJobUpdated.textContent = formatDate(job.updatedAt);
+  jobProgressBar.value = Math.max(0, Math.min(100, Number(latestRun.progress || 0)));
+  jobIteration.textContent = total ? `${formatInteger(iteration)} / ${formatInteger(total)}` : formatInteger(iteration);
+  jobTrainLoss.textContent = formatNumber(stats.train_loss, 3);
+  jobValLoss.textContent = formatNumber(stats.val_loss, 3);
+  jobTestLoss.textContent = formatNumber(stats.test_loss, 3);
+  jobTokensSec.textContent = formatNumber(stats.tokens_per_second, 1);
+  jobPeakMemory.textContent = stats.peak_memory_gb ? `${formatNumber(stats.peak_memory_gb, 2)} GB` : "-";
+  jobElapsed.textContent = stats.total_seconds ? `${formatNumber(stats.total_seconds, 1)}s` : "-";
+  jobAdapter.textContent = stats.adapter_path || job.config?.adapterPath || "-";
+  jobRunStatus.textContent = latestRun.error ? "Error" : statusLabel(job.status);
+  const logText = (latestRun.logs || []).join("\n");
+  jobLogs.textContent = latestRun.error ? `${latestRun.error}\n\n${logText}`.trim() : logText;
+  jobCommand.textContent = latestRun.command || job.commandPreview || "";
+  jobCommandStatus.textContent = latestRun.command ? "Latest run" : "Preview";
+}
+
+function selectJob(jobId) {
+  selectedJobId = jobId || "";
+  renderJobsList();
+  renderSelectedJob();
+}
+
+async function loadJobs(selectId = selectedJobId) {
+  const result = await window.trainer.listJobs();
+  jobs = result.jobs || [];
+  if (selectId && jobs.some((job) => job.id === selectId)) {
+    selectedJobId = selectId;
+  } else {
+    selectedJobId = jobs[0]?.id || "";
+  }
+  renderJobsList();
+  renderSelectedJob();
+}
+
+async function openJobEditor(jobId) {
+  const result = await window.trainer.getJob(jobId);
+  editingJobId = result.job.id;
+  fillTrainingForm(result.job);
+  resetTraining();
+  showTab("modelTab");
+}
+
 function showTab(tabId) {
   for (const tab of tabs) {
     tab.classList.toggle("active", tab.dataset.tab === tabId);
@@ -376,6 +586,7 @@ function setBusy(isBusy) {
 
 function setTrainingBusy(isBusy) {
   trainButton.disabled = isBusy;
+  saveRunJobButton.disabled = isBusy;
   stopTrainButton.disabled = !isBusy;
 }
 
@@ -647,21 +858,60 @@ async function startRun(event) {
 
 async function startTraining(event) {
   event.preventDefault();
-  resetTraining();
-  setTrainingBusy(true);
-  setTrainState("running", "Submitting", 5);
-  startTrainingTimer();
-  addLog(trainLogs, "Queued fine-tuning");
-
   try {
-    await window.trainer.startTraining(trainingPayload());
+    const result = await window.trainer.saveJob({
+      id: editingJobId,
+      name: jobName.value,
+      config: trainingPayload(),
+    });
+    editingJobId = result.job.id;
+    await loadJobs(result.job.id);
+    showTab("jobsTab");
   } catch (error) {
-    window.clearInterval(trainTimer);
-    setTrainingBusy(false);
     setTrainState("error", "Error", 100);
     adapterStatus.textContent = "Error";
     adapterOutput.textContent = error.message;
     addLog(trainLogs, error.message);
+  }
+}
+
+async function saveAndRunTraining() {
+  try {
+    const result = await window.trainer.saveJob({
+      id: editingJobId,
+      name: jobName.value,
+      config: trainingPayload(),
+    });
+    editingJobId = result.job.id;
+    await loadJobs(result.job.id);
+    showTab("jobsTab");
+    await runSelectedJob();
+  } catch (error) {
+    setTrainState("error", "Error", 100);
+    adapterStatus.textContent = "Error";
+    adapterOutput.textContent = error.message;
+    addLog(trainLogs, error.message);
+  }
+}
+
+async function runSelectedJob() {
+  if (!selectedJobId) {
+    return;
+  }
+  try {
+    resetTraining();
+    setTrainingBusy(true);
+    setTrainState("running", "Submitting", 5);
+    startTrainingTimer();
+    addLog(trainLogs, "Queued fine-tuning");
+    await window.trainer.runJob(selectedJobId);
+    await loadJobs(selectedJobId);
+  } catch (error) {
+    window.clearInterval(trainTimer);
+    setTrainingBusy(false);
+    setTrainState("error", "Error", 100);
+    addLog(trainLogs, error.message);
+    await loadJobs(selectedJobId);
   }
 }
 
@@ -756,6 +1006,9 @@ window.trainer.onDone((data) => {
 });
 
 window.trainer.onTrainState((data) => {
+  if (data.jobId) {
+    selectedJobId = data.jobId;
+  }
   if (data.state || data.status || data.progress !== undefined) {
     setTrainState(data.state, data.status, data.progress);
   }
@@ -777,6 +1030,9 @@ window.trainer.onTrainStream((data) => {
 });
 
 window.trainer.onTrainDone((data) => {
+  if (data.jobId) {
+    selectedJobId = data.jobId;
+  }
   window.clearInterval(trainTimer);
   setTrainingBusy(false);
   setTrainState(data.state, data.status, data.progress);
@@ -801,6 +1057,21 @@ window.trainer.onTrainDone((data) => {
       addLog(trainLogs, line);
     }
   }
+});
+
+window.trainer.onJobsChanged((data) => {
+  if (!data.job) {
+    return;
+  }
+  const index = jobs.findIndex((job) => job.id === data.job.id);
+  if (index >= 0) {
+    jobs[index] = data.job;
+  } else {
+    jobs.unshift(data.job);
+  }
+  selectedJobId = data.job.id;
+  renderJobsList();
+  renderSelectedJob();
 });
 
 window.trainer.onDataState((data) => {
@@ -872,6 +1143,50 @@ for (const button of presetButtons) {
   button.addEventListener("click", () => applyTrainingPreset(button.dataset.preset));
 }
 
+newJobButton.addEventListener("click", async () => {
+  const result = await window.trainer.createJob({
+    name: `Coding-only LoRA ${new Date().toLocaleString()}`,
+    config: trainingPayload(),
+  });
+  await loadJobs(result.job.id);
+  await openJobEditor(result.job.id);
+});
+
+openJobButton.addEventListener("click", () => {
+  if (selectedJobId) {
+    openJobEditor(selectedJobId);
+  }
+});
+
+runJobButton.addEventListener("click", runSelectedJob);
+
+stopJobButton.addEventListener("click", async () => {
+  if (selectedJobId) {
+    await window.trainer.stopJob(selectedJobId);
+  }
+});
+
+duplicateJobButton.addEventListener("click", async () => {
+  if (!selectedJobId) {
+    return;
+  }
+  const result = await window.trainer.duplicateJob(selectedJobId);
+  await loadJobs(result.job.id);
+});
+
+deleteJobButton.addEventListener("click", async () => {
+  if (!selectedJobId) {
+    return;
+  }
+  const job = jobs.find((item) => item.id === selectedJobId);
+  if (job && !window.confirm(`Delete "${job.name}"?`)) {
+    return;
+  }
+  await window.trainer.deleteJob(selectedJobId);
+  selectedJobId = "";
+  await loadJobs();
+});
+
 window.addEventListener("scroll", hideHelpTooltip, true);
 window.addEventListener("resize", hideHelpTooltip);
 
@@ -894,6 +1209,7 @@ for (const button of pickerButtons) {
 form.addEventListener("submit", startRun);
 trainForm.addEventListener("submit", startTraining);
 dataForm.addEventListener("submit", startDataGeneration);
+saveRunJobButton.addEventListener("click", saveAndRunTraining);
 stopButton.addEventListener("click", async () => {
   addLog(logs, "Stop requested");
   stopButton.disabled = true;
@@ -902,7 +1218,7 @@ stopButton.addEventListener("click", async () => {
 stopTrainButton.addEventListener("click", async () => {
   addLog(trainLogs, "Stop requested");
   stopTrainButton.disabled = true;
-  await window.trainer.stopTraining();
+  await window.trainer.stopJob(editingJobId || selectedJobId);
 });
 stopDataButton.addEventListener("click", async () => {
   addLog(dataLogs, "Stop requested");
@@ -910,7 +1226,7 @@ stopDataButton.addEventListener("click", async () => {
   await window.trainer.stopDataGeneration();
 });
 clearButton.addEventListener("click", resetRun);
-clearTrainButton.addEventListener("click", resetTraining);
+clearTrainButton.addEventListener("click", () => showTab("jobsTab"));
 clearDataButton.addEventListener("click", resetDataGeneration);
 copyOutputButton.addEventListener("click", async () => {
   await navigator.clipboard.writeText(output.textContent || "");
@@ -953,5 +1269,6 @@ applyFieldHelp();
 resetRun();
 resetTraining();
 resetDataGeneration();
-showTab("runtimeTab");
+showTab("jobsTab");
 loadHealth();
+loadJobs();

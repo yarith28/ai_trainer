@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog } = require("electron");
 const path = require("path");
 const { spawn } = require("child_process");
 const fs = require("fs");
+const crypto = require("crypto");
 
 const rootDir = path.resolve(__dirname, "..");
 const pythonBin = path.join(rootDir, ".venv", "bin", "python");
@@ -12,11 +13,13 @@ const defaultModelDir = path.join(
 );
 const eventRunner = path.join(rootDir, "scripts", "mlx_generate_events.py");
 const datasetGenerator = path.join(rootDir, "scripts", "generate_training_data.py");
+const trainingJobsDir = path.join(rootDir, "training_jobs");
 const hotReloadEnabled = process.env.ELECTRON_HOT_RELOAD === "1";
 
 let mainWindow = null;
 let activeRun = null;
 let activeTraining = null;
+let activeTrainingJobId = "";
 let activeDataset = null;
 
 const jsonSystemPrompt = `Return only strict JSON matching this schema:
@@ -174,6 +177,279 @@ function elapsedStats(startedAt, extra = {}) {
     ...extra,
     total_seconds: (Date.now() - startedAt) / 1000,
   };
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function jobPath(jobId) {
+  return path.join(trainingJobsDir, `${jobId}.json`);
+}
+
+function writeJsonFile(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf-8");
+}
+
+function readJsonFile(filePath) {
+  return JSON.parse(fs.readFileSync(filePath, "utf-8"));
+}
+
+function newJobId() {
+  return `job_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
+}
+
+function defaultTrainingConfig() {
+  return {
+    modelDir: "",
+    dataDir: "data/finetune",
+    adapterPath: "adapters/domain-lora",
+    fineTuneType: "lora",
+    optimizer: "sgd",
+    iters: 20,
+    batchSize: 1,
+    learningRate: 0.00001,
+    numLayers: 1,
+    maxSeqLength: 256,
+    stepsPerReport: 5,
+    stepsPerEval: 20,
+    saveEvery: 20,
+    valBatches: 1,
+    maskPrompt: true,
+    gradCheckpoint: true,
+    testAfterTrain: false,
+  };
+}
+
+function normalizeTrainingConfig(config = {}) {
+  return {
+    ...defaultTrainingConfig(),
+    modelDir: String(config.modelDir || ""),
+    dataDir: String(config.dataDir || "data/finetune"),
+    adapterPath: String(config.adapterPath || "adapters/domain-lora"),
+    fineTuneType: ["lora", "dora", "full"].includes(config.fineTuneType) ? config.fineTuneType : "lora",
+    optimizer: ["adam", "adamw", "sgd", "adafactor"].includes(config.optimizer) ? config.optimizer : "sgd",
+    iters: clampNumber(config.iters, 20, 1, 1000000),
+    batchSize: clampNumber(config.batchSize, 1, 1, 256),
+    learningRate: clampNumber(config.learningRate, 1e-5, 1e-8, 1),
+    numLayers: clampNumber(config.numLayers, 1, -1, 1000),
+    maxSeqLength: clampNumber(config.maxSeqLength, 256, 128, 262144),
+    stepsPerReport: clampNumber(config.stepsPerReport, 5, 1, 1000000),
+    stepsPerEval: clampNumber(config.stepsPerEval, 20, 1, 1000000),
+    saveEvery: clampNumber(config.saveEvery, 20, 1, 1000000),
+    valBatches: clampNumber(config.valBatches, 1, -1, 1000000),
+    maskPrompt: config.maskPrompt !== false,
+    gradCheckpoint: config.gradCheckpoint !== false,
+    testAfterTrain: config.testAfterTrain === true,
+  };
+}
+
+function quoteShellArg(value) {
+  const text = String(value);
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(text)) {
+    return text;
+  }
+  return `'${text.replace(/'/g, "'\\''")}'`;
+}
+
+function buildTrainingCommand(config, options = {}) {
+  const normalized = normalizeTrainingConfig(config);
+  const modelDir = normalizeModelDir(normalized.modelDir);
+  const dataDir = resolveProjectPath(normalized.dataDir, "data/finetune");
+  const adapterPath = resolveProjectPath(normalized.adapterPath, "adapters/domain-lora");
+
+  if (options.validate !== false) {
+    if (!fs.existsSync(pythonBin)) {
+      throw new Error(`Missing Python venv: ${pythonBin}`);
+    }
+    if (!fs.existsSync(modelDir)) {
+      throw new Error(`Missing model directory: ${modelDir}`);
+    }
+    ensureDirectory(dataDir);
+    if (!fs.existsSync(path.join(dataDir, "train.jsonl"))) {
+      throw new Error(`Missing ${path.join(dataDir, "train.jsonl")}`);
+    }
+    if (!fs.existsSync(path.join(dataDir, "valid.jsonl"))) {
+      throw new Error(`Missing ${path.join(dataDir, "valid.jsonl")}`);
+    }
+    ensureDirectory(adapterPath);
+  }
+
+  const args = [
+    "-m",
+    "mlx_lm",
+    "lora",
+    "--train",
+    "--model",
+    modelDir,
+    "--data",
+    dataDir,
+    "--adapter-path",
+    adapterPath,
+    "--fine-tune-type",
+    normalized.fineTuneType,
+    "--optimizer",
+    normalized.optimizer,
+    "--iters",
+    String(normalized.iters),
+    "--batch-size",
+    String(normalized.batchSize),
+    "--learning-rate",
+    String(normalized.learningRate),
+    "--num-layers",
+    String(normalized.numLayers),
+    "--max-seq-length",
+    String(normalized.maxSeqLength),
+    "--steps-per-report",
+    String(normalized.stepsPerReport),
+    "--steps-per-eval",
+    String(normalized.stepsPerEval),
+    "--save-every",
+    String(normalized.saveEvery),
+    "--val-batches",
+    String(normalized.valBatches),
+  ];
+
+  if (normalized.maskPrompt) {
+    args.push("--mask-prompt");
+  }
+  if (normalized.gradCheckpoint) {
+    args.push("--grad-checkpoint");
+  }
+  if (normalized.testAfterTrain) {
+    args.push("--test");
+  }
+
+  return {
+    config: normalized,
+    args,
+    command: [pythonBin, ...args].map(quoteShellArg).join(" "),
+    adapterPath,
+    dataDir,
+    modelDir,
+  };
+}
+
+function normalizeJob(raw) {
+  const createdAt = raw.createdAt || nowIso();
+  return {
+    id: raw.id || newJobId(),
+    name: String(raw.name || "Untitled training job"),
+    createdAt,
+    updatedAt: raw.updatedAt || createdAt,
+    status: raw.status || "draft",
+    config: normalizeTrainingConfig(raw.config || {}),
+    latestRun: raw.latestRun || null,
+  };
+}
+
+function decorateJobForRenderer(job) {
+  const normalized = normalizeJob(job);
+  try {
+    return {
+      ...normalized,
+      commandPreview: buildTrainingCommand(normalized.config, { validate: false }).command,
+    };
+  } catch (_error) {
+    return normalized;
+  }
+}
+
+function saveJob(job) {
+  const normalized = normalizeJob(job);
+  normalized.updatedAt = nowIso();
+  writeJsonFile(jobPath(normalized.id), normalized);
+  return normalized;
+}
+
+function readJob(jobId) {
+  const filePath = jobPath(jobId);
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Missing training job: ${jobId}`);
+  }
+  return normalizeJob(readJsonFile(filePath));
+}
+
+function listJobs() {
+  fs.mkdirSync(trainingJobsDir, { recursive: true });
+  return fs
+    .readdirSync(trainingJobsDir)
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => {
+      try {
+        return decorateJobForRenderer(readJsonFile(path.join(trainingJobsDir, name)));
+      } catch (_error) {
+        return null;
+      }
+    })
+    .filter(Boolean)
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
+function createTrainingJob(payload = {}) {
+  const timestamp = new Date().toLocaleString();
+  return saveJob({
+    id: newJobId(),
+    name: String(payload.name || `Training Job ${timestamp}`),
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+    status: "draft",
+    config: normalizeTrainingConfig(payload.config || {}),
+    latestRun: null,
+  });
+}
+
+function saveTrainingJob(payload = {}) {
+  const existing = payload.id ? readJob(payload.id) : createTrainingJob(payload);
+  const nextStatus = payload.status || (existing.status === "running" ? "running" : "ready");
+  return saveJob({
+    ...existing,
+    name: String(payload.name || existing.name || "Untitled training job"),
+    status: nextStatus,
+    config: normalizeTrainingConfig(payload.config || existing.config),
+  });
+}
+
+function duplicateTrainingJob(jobId) {
+  const source = readJob(jobId);
+  return saveJob({
+    id: newJobId(),
+    name: `${source.name} Copy`,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+    status: "ready",
+    config: source.config,
+    latestRun: null,
+  });
+}
+
+function deleteTrainingJob(jobId) {
+  if (activeTrainingJobId === jobId) {
+    throw new Error("Stop the running job before deleting it.");
+  }
+  const filePath = jobPath(jobId);
+  if (fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
+  }
+  return { ok: true };
+}
+
+function appendJobLog(job, text) {
+  const lines = String(text || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!lines.length) {
+    return;
+  }
+  job.latestRun.logs = [...(job.latestRun.logs || []), ...lines].slice(-500);
+}
+
+function persistJobUpdate(job, channel = "jobs:changed") {
+  const saved = saveJob(job);
+  send(channel, { job: decorateJobForRenderer(saved) });
+  return saved;
 }
 
 function runModel(payload) {
@@ -484,6 +760,15 @@ function parseTrainingLine(line, currentStats = {}) {
     };
   }
 
+  const testMatch = line.match(/^Test loss ([\d.]+), Test ppl ([\d.]+)\./);
+  if (testMatch) {
+    return {
+      ...currentStats,
+      test_loss: Number(testMatch[1]),
+      test_ppl: Number(testMatch[2]),
+    };
+  }
+
   return currentStats;
 }
 
@@ -496,116 +781,58 @@ function progressFromTrainingStats(stats = {}) {
   return Math.min(96, Math.max(35, 35 + Math.round((iteration / total) * 61)));
 }
 
-function runTraining(payload) {
+function runTraining(payload, jobId = "") {
   if (activeTraining) {
     throw new Error("A fine-tuning job is already active.");
   }
   if (activeRun) {
     throw new Error("Stop the runtime run before fine-tuning.");
   }
-  if (!fs.existsSync(pythonBin)) {
-    throw new Error(`Missing Python venv: ${pythonBin}`);
-  }
-
-  const modelDir = normalizeModelDir(payload.modelDir);
-  if (!fs.existsSync(modelDir)) {
-    throw new Error(`Missing model directory: ${modelDir}`);
-  }
-
-  const dataDir = ensureDirectory(resolveProjectPath(payload.dataDir, "data/finetune"));
-  if (!fs.existsSync(path.join(dataDir, "train.jsonl"))) {
-    throw new Error(`Missing ${path.join(dataDir, "train.jsonl")}`);
-  }
-  if (!fs.existsSync(path.join(dataDir, "valid.jsonl"))) {
-    throw new Error(`Missing ${path.join(dataDir, "valid.jsonl")}`);
-  }
-
-  const adapterPath = ensureDirectory(resolveProjectPath(payload.adapterPath, "adapters/domain-lora"));
-  const fineTuneType = ["lora", "dora", "full"].includes(payload.fineTuneType)
-    ? payload.fineTuneType
-    : "lora";
-  const optimizer = ["adam", "adamw", "sgd", "adafactor"].includes(payload.optimizer)
-    ? payload.optimizer
-    : "sgd";
-  const iters = clampNumber(payload.iters, 20, 1, 1000000);
-  const batchSize = clampNumber(payload.batchSize, 1, 1, 256);
-  const learningRate = clampNumber(payload.learningRate, 1e-5, 1e-8, 1);
-  const numLayers = clampNumber(payload.numLayers, 1, -1, 1000);
-  const maxSeqLength = clampNumber(payload.maxSeqLength, 256, 128, 262144);
-  const stepsPerReport = clampNumber(payload.stepsPerReport, 5, 1, 1000000);
-  const stepsPerEval = clampNumber(payload.stepsPerEval, 20, 1, 1000000);
-  const saveEvery = clampNumber(payload.saveEvery, 20, 1, 1000000);
-  const valBatches = clampNumber(payload.valBatches, 1, -1, 1000000);
-
-  const args = [
-    "-m",
-    "mlx_lm",
-    "lora",
-    "--train",
-    "--model",
-    modelDir,
-    "--data",
-    dataDir,
-    "--adapter-path",
-    adapterPath,
-    "--fine-tune-type",
-    fineTuneType,
-    "--optimizer",
-    optimizer,
-    "--iters",
-    String(iters),
-    "--batch-size",
-    String(batchSize),
-    "--learning-rate",
-    String(learningRate),
-    "--num-layers",
-    String(numLayers),
-    "--max-seq-length",
-    String(maxSeqLength),
-    "--steps-per-report",
-    String(stepsPerReport),
-    "--steps-per-eval",
-    String(stepsPerEval),
-    "--save-every",
-    String(saveEvery),
-    "--val-batches",
-    String(valBatches),
-  ];
-
-  if (payload.maskPrompt) {
-    args.push("--mask-prompt");
-  }
-  if (payload.gradCheckpoint) {
-    args.push("--grad-checkpoint");
-  }
-  if (payload.testAfterTrain) {
-    args.push("--test");
-  }
+  const plan = buildTrainingCommand(payload, { validate: true });
 
   let stderr = "";
   let latestStats = {
-    total_iterations: iters,
+    total_iterations: plan.config.iters,
     iteration: 0,
     train_loss: 0,
     val_loss: 0,
-    learning_rate: learningRate,
+    learning_rate: plan.config.learningRate,
     tokens_per_second: 0,
     iterations_per_second: 0,
     trained_tokens: 0,
     peak_memory_gb: 0,
-    adapter_path: adapterPath,
+    adapter_path: plan.adapterPath,
   };
   const startedAt = Date.now();
+  let job = null;
+
+  if (jobId) {
+    job = readJob(jobId);
+    job.status = "running";
+    job.config = plan.config;
+    job.latestRun = {
+      startedAt: nowIso(),
+      completedAt: null,
+      progress: 10,
+      stats: latestStats,
+      logs: [`Adapter path: ${plan.adapterPath}`],
+      stderr: "",
+      error: "",
+      command: plan.command,
+    };
+    job = persistJobUpdate(job);
+  }
 
   send("train:state", {
+    jobId,
     state: "running",
     status: "Starting fine-tuning",
     progress: 10,
     stats: latestStats,
-    logs: [`Adapter path: ${adapterPath}`],
+    logs: [`Adapter path: ${plan.adapterPath}`],
   });
 
-  const child = spawn(pythonBin, args, {
+  const child = spawn(pythonBin, plan.args, {
     cwd: rootDir,
     env: {
       ...process.env,
@@ -614,17 +841,29 @@ function runTraining(payload) {
   });
 
   activeTraining = child;
+  activeTrainingJobId = jobId;
 
   child.stdout.on("data", (chunk) => {
     const text = chunk.toString();
-    send("train:stream", { stream: "stdout", text });
+    send("train:stream", { jobId, stream: "stdout", text });
 
     for (const line of text.split(/\r?\n/).filter(Boolean)) {
       latestStats = parseTrainingLine(line, latestStats);
+      const progress = progressFromTrainingStats(latestStats);
+      if (jobId) {
+        job = readJob(jobId);
+        job.status = "running";
+        job.latestRun = job.latestRun || {};
+        job.latestRun.progress = progress;
+        job.latestRun.stats = latestStats;
+        appendJobLog(job, line);
+        job = persistJobUpdate(job);
+      }
       send("train:state", {
+        jobId,
         state: "running",
         status: line,
-        progress: progressFromTrainingStats(latestStats),
+        progress,
         stats: latestStats,
       });
     }
@@ -633,33 +872,70 @@ function runTraining(payload) {
   child.stderr.on("data", (chunk) => {
     const text = chunk.toString();
     stderr += text;
-    send("train:stream", { stream: "stderr", text });
+    if (jobId) {
+      job = readJob(jobId);
+      job.latestRun = job.latestRun || {};
+      job.latestRun.stderr = stderr;
+      appendJobLog(job, text);
+      job = persistJobUpdate(job);
+    }
+    send("train:stream", { jobId, stream: "stderr", text });
   });
 
   child.on("error", (error) => {
     activeTraining = null;
+    activeTrainingJobId = "";
+    const stats = {
+      ...latestStats,
+      total_seconds: (Date.now() - startedAt) / 1000,
+    };
+    if (jobId) {
+      job = readJob(jobId);
+      job.status = "error";
+      job.latestRun = {
+        ...(job.latestRun || {}),
+        completedAt: nowIso(),
+        progress: 100,
+        stats,
+        stderr,
+        error: error.message,
+      };
+      job = persistJobUpdate(job);
+    }
     send("train:done", {
+      jobId,
       state: "error",
       status: "Error",
       progress: 100,
       error: error.message,
       stderr,
-      stats: {
-        ...latestStats,
-        total_seconds: (Date.now() - startedAt) / 1000,
-      },
+      stats,
     });
   });
 
   child.on("close", (code, signal) => {
     activeTraining = null;
+    activeTrainingJobId = "";
     const stats = {
       ...latestStats,
       total_seconds: (Date.now() - startedAt) / 1000,
     };
 
     if (signal) {
+      if (jobId) {
+        job = readJob(jobId);
+        job.status = "canceled";
+        job.latestRun = {
+          ...(job.latestRun || {}),
+          completedAt: nowIso(),
+          progress: 100,
+          stats,
+          stderr,
+        };
+        job = persistJobUpdate(job);
+      }
       send("train:done", {
+        jobId,
         state: "canceled",
         status: "Canceled",
         progress: 100,
@@ -670,18 +946,47 @@ function runTraining(payload) {
     }
 
     if (code !== 0) {
+      const error = stderr.trim() || `Fine-tuning exited with code ${code}`;
+      if (jobId) {
+        job = readJob(jobId);
+        job.status = "error";
+        job.latestRun = {
+          ...(job.latestRun || {}),
+          completedAt: nowIso(),
+          progress: 100,
+          stats,
+          stderr,
+          error,
+        };
+        job = persistJobUpdate(job);
+      }
       send("train:done", {
+        jobId,
         state: "error",
         status: "Error",
         progress: 100,
-        error: stderr.trim() || `Fine-tuning exited with code ${code}`,
+        error,
         stderr,
         stats,
       });
       return;
     }
 
+    if (jobId) {
+      job = readJob(jobId);
+      job.status = "complete";
+      job.latestRun = {
+        ...(job.latestRun || {}),
+        completedAt: nowIso(),
+        progress: 100,
+        stats,
+        stderr,
+        error: "",
+      };
+      job = persistJobUpdate(job);
+    }
     send("train:done", {
+      jobId,
       state: "complete",
       status: "Complete",
       progress: 100,
@@ -937,6 +1242,7 @@ app.whenReady().then(() => {
     modelExists: fs.existsSync(defaultModelDir),
     eventRunnerExists: fs.existsSync(eventRunner),
     datasetGeneratorExists: fs.existsSync(datasetGenerator),
+    trainingJobsDir,
   }));
 
   ipcMain.handle("dialog:select-directory", async (_event, payload = {}) => {
@@ -971,6 +1277,38 @@ app.whenReady().then(() => {
 
   ipcMain.handle("train:stop", () => {
     if (activeTraining) {
+      activeTraining.kill("SIGTERM");
+      return { ok: true };
+    }
+    return { ok: false };
+  });
+
+  ipcMain.handle("jobs:list", () => ({ jobs: listJobs() }));
+
+  ipcMain.handle("jobs:create", (_event, payload = {}) => ({
+    job: decorateJobForRenderer(createTrainingJob(payload)),
+  }));
+
+  ipcMain.handle("jobs:get", (_event, jobId) => ({ job: decorateJobForRenderer(readJob(jobId)) }));
+
+  ipcMain.handle("jobs:save", (_event, payload = {}) => ({
+    job: decorateJobForRenderer(saveTrainingJob(payload)),
+  }));
+
+  ipcMain.handle("jobs:duplicate", (_event, jobId) => ({
+    job: decorateJobForRenderer(duplicateTrainingJob(jobId)),
+  }));
+
+  ipcMain.handle("jobs:delete", (_event, jobId) => deleteTrainingJob(jobId));
+
+  ipcMain.handle("jobs:run", (_event, jobId) => {
+    const job = readJob(jobId);
+    runTraining(job.config, job.id);
+    return { ok: true };
+  });
+
+  ipcMain.handle("jobs:stop", (_event, jobId) => {
+    if (activeTraining && (!jobId || activeTrainingJobId === jobId)) {
       activeTraining.kill("SIGTERM");
       return { ok: true };
     }

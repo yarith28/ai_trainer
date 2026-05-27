@@ -16,12 +16,96 @@
     </header>
 
     <nav class="tabs" aria-label="AI trainer modes">
-      <button class="tab active" type="button" data-tab="runtimeTab">Prompt Lab</button>
+      <button class="tab active" type="button" data-tab="jobsTab">Training Jobs</button>
+      <button class="tab" type="button" data-tab="runtimeTab">Prompt Lab</button>
       <button class="tab" type="button" data-tab="dataTab">Data Builder</button>
-      <button class="tab" type="button" data-tab="modelTab">Model Training</button>
     </nav>
 
-    <main class="shell tab-panel active" id="runtimeTab">
+    <main class="shell tab-panel active" id="jobsTab">
+      <section class="panel controls">
+        <div class="job-list-head">
+          <div>
+            <h2>Training Jobs</h2>
+            <p id="jobCount">No jobs yet</p>
+          </div>
+          <button id="newJobButton" type="button">New Job</button>
+        </div>
+        <div class="job-list" id="jobsList"></div>
+      </section>
+
+      <section class="panel monitor" id="jobDetail">
+        <div class="progress-head">
+          <div>
+            <h2 id="selectedJobName">Select a job</h2>
+            <p id="selectedJobStatus">Create or open a saved training job.</p>
+          </div>
+          <span id="selectedJobUpdated">-</span>
+        </div>
+
+        <div class="job-detail-actions">
+          <button id="openJobButton" type="button" disabled>Open</button>
+          <button id="runJobButton" type="button" disabled>Run</button>
+          <button id="stopJobButton" type="button" disabled>Stop</button>
+          <button id="duplicateJobButton" type="button" disabled>Duplicate</button>
+          <button id="deleteJobButton" type="button" disabled>Delete</button>
+        </div>
+
+        <progress id="jobProgressBar" max="100" value="0"></progress>
+
+        <section class="metrics" aria-label="Selected job statistics">
+          <div>
+            <span>Iteration</span>
+            <strong id="jobIteration">-</strong>
+          </div>
+          <div>
+            <span>Train loss</span>
+            <strong id="jobTrainLoss">-</strong>
+          </div>
+          <div>
+            <span>Validation loss</span>
+            <strong id="jobValLoss">-</strong>
+          </div>
+          <div>
+            <span>Test loss</span>
+            <strong id="jobTestLoss">-</strong>
+          </div>
+          <div>
+            <span>Tokens/sec</span>
+            <strong id="jobTokensSec">-</strong>
+          </div>
+          <div>
+            <span>Peak memory</span>
+            <strong id="jobPeakMemory">-</strong>
+          </div>
+          <div>
+            <span>Elapsed</span>
+            <strong id="jobElapsed">-</strong>
+          </div>
+          <div>
+            <span>Adapter</span>
+            <strong id="jobAdapter">-</strong>
+          </div>
+        </section>
+
+        <section class="block logs">
+          <div class="block-head">
+            <h3>Latest Run Log</h3>
+            <span id="jobRunStatus">Waiting</span>
+          </div>
+          <pre id="jobLogs"></pre>
+        </section>
+
+        <section class="block">
+          <div class="block-head">
+            <h3>Command</h3>
+            <span id="jobCommandStatus">Saved job</span>
+          </div>
+          <pre id="jobCommand"></pre>
+        </section>
+      </section>
+    </main>
+
+    <main class="shell tab-panel" id="runtimeTab">
       <section class="panel controls">
         <form id="runForm">
           <label class="field">
@@ -323,6 +407,11 @@
     <main class="shell tab-panel" id="modelTab">
       <section class="panel controls">
         <form id="trainForm">
+          <label class="field">
+            <span>Job name</span>
+            <input id="jobName" type="text" value="Coding-only LoRA">
+          </label>
+
           <label class="field compact">
             <span>Base model directory</span>
             <div class="path-picker">
@@ -452,9 +541,10 @@
           </label>
 
           <div class="actions">
-            <button id="trainButton" type="submit">Train</button>
+            <button id="trainButton" type="submit">Save Job</button>
+            <button id="saveRunJobButton" type="button">Save & Run</button>
             <button id="stopTrainButton" type="button" disabled>Stop</button>
-            <button id="clearTrainButton" type="button">Clear</button>
+            <button id="clearTrainButton" type="button">Cancel</button>
           </div>
         </form>
       </section>

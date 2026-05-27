@@ -354,6 +354,86 @@ select:focus {
   gap: 10px;
 }
 
+.job-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.job-list-head p {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.job-list {
+  display: grid;
+  gap: 9px;
+}
+
+.job-card {
+  display: grid;
+  gap: 4px;
+  min-height: 104px;
+  padding: 10px 11px;
+  border-color: var(--line);
+  background: #fbfcfc;
+  text-align: left;
+}
+
+.job-card strong,
+.job-card span,
+.job-card small {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.job-card strong {
+  font-size: 14px;
+}
+
+.job-card span,
+.job-card small {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.job-card .job-error {
+  color: var(--danger);
+}
+
+.job-card.active {
+  border-color: var(--accent);
+  background: #e5f7f2;
+}
+
+.job-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.job-detail-actions button {
+  min-height: 34px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.empty-state {
+  padding: 14px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 700;
+}
+
 button {
   min-height: 38px;
   border: 1px solid var(--line);
@@ -375,6 +455,8 @@ button:disabled {
 
 #runButton,
 #trainButton,
+#saveRunJobButton,
+#newJobButton,
 #generateDataButton {
   min-width: 92px;
   border-color: var(--accent);
@@ -384,6 +466,8 @@ button:disabled {
 
 #runButton:hover:not(:disabled),
 #trainButton:hover:not(:disabled),
+#saveRunJobButton:hover:not(:disabled),
+#newJobButton:hover:not(:disabled),
 #generateDataButton:hover:not(:disabled) {
   border-color: var(--accent-dark);
   background: var(--accent-dark);
@@ -509,20 +593,23 @@ pre {
 
 .state-running #runState,
 .state-running #trainState,
-.state-running #dataState {
+.state-running #dataState,
+.status-running #selectedJobStatus {
   color: var(--accent-dark);
 }
 
 .state-error #runState,
 .state-error #trainState,
 .state-error #dataState,
+.status-error #selectedJobStatus,
 .json-invalid #jsonStatus {
   color: var(--danger);
 }
 
 .state-canceled #runState,
 .state-canceled #trainState,
-.state-canceled #dataState {
+.state-canceled #dataState,
+.status-canceled #selectedJobStatus {
   color: var(--warn);
 }
 
