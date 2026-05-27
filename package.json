@@ -1,0 +1,15 @@
+{
+  "name": "ai-trainer",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local MLX AI trainer console",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "ELECTRON_HOT_RELOAD=1 electron .",
+    "start": "electron .",
+    "ui": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^39.2.6"
+  }
+}

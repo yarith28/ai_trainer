@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>AI Trainer Console</title>
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div>
+        <h1>AI Trainer Console</h1>
+        <p id="runtimePath">Checking local runtime</p>
+      </div>
+      <div class="health" id="healthBadge">Checking</div>
+    </header>
+
+    <nav class="tabs" aria-label="AI trainer modes">
+      <button class="tab active" type="button" data-tab="runtimeTab">Prompt Lab</button>
+      <button class="tab" type="button" data-tab="dataTab">Data Builder</button>
+      <button class="tab" type="button" data-tab="modelTab">Model Training</button>
+    </nav>
+
+    <main class="shell tab-panel active" id="runtimeTab">
+      <section class="panel controls">
+        <form id="runForm">
+          <label class="field">
+            <span>Prompt</span>
+            <textarea id="prompt" rows="7" required>Say hello in one short sentence.</textarea>
+          </label>
+
+          <label class="field">
+            <span>Domain context</span>
+            <textarea id="context" rows="6" placeholder="Paste retrieved domain context here for now."></textarea>
+          </label>
+
+          <label class="field">
+            <span>System prompt</span>
+            <textarea id="systemPrompt" rows="4" placeholder="Optional extra rules."></textarea>
+          </label>
+
+          <div class="settings">
+            <label class="field">
+              <span>Max tokens</span>
+              <input id="maxTokens" type="number" min="1" max="8192" value="256">
+            </label>
+
+            <label class="field">
+              <span>Temperature</span>
+              <input id="temp" type="number" min="0" max="2" step="0.05" value="0">
+            </label>
+
+            <label class="field">
+              <span>Top p</span>
+              <input id="topP" type="number" min="0" max="1" step="0.05" value="1">
+            </label>
+          </div>
+
+          <label class="toggle">
+            <input id="requireJson" type="checkbox" checked>
+            <span>Strict JSON response</span>
+          </label>
+
+          <label class="toggle">
+            <input id="codingOnly" type="checkbox" checked>
+            <span>Coding-only mode</span>
+          </label>
+
+          <label class="field compact">
+            <span>Model directory</span>
+            <div class="path-picker">
+              <input id="modelDir" type="text" placeholder="Use default model">
+              <button class="picker-button" type="button" data-target="modelDir">Browse</button>
+            </div>
+          </label>
+
+          <label class="field compact">
+            <span>Adapter directory</span>
+            <div class="path-picker">
+              <input id="runtimeAdapterPath" type="text" placeholder="Optional, for example adapters/domain-lora">
+              <button class="picker-button" type="button" data-target="runtimeAdapterPath">Browse</button>
+            </div>
+          </label>
+
+          <div class="actions">
+            <button id="runButton" type="submit">Run</button>
+            <button id="stopButton" type="button" disabled>Stop</button>
+            <button id="clearButton" type="button">Clear</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel monitor" id="monitor">
+        <div class="progress-head">
+          <div>
+            <h2 id="runState">Idle</h2>
+            <p id="runStatus">Ready</p>
+          </div>
+          <span id="progressText">0%</span>
+        </div>
+        <progress id="progressBar" max="100" value="0"></progress>
+
+        <section class="metrics" aria-label="Run statistics">
+          <div>
+            <span>Prompt tokens</span>
+            <strong id="promptTokens">-</strong>
+          </div>
+          <div>
+            <span>Prompt tok/s</span>
+            <strong id="promptTps">-</strong>
+          </div>
+          <div>
+            <span>Generated</span>
+            <strong id="generationTokens">-</strong>
+          </div>
+          <div>
+            <span>Gen tok/s</span>
+            <strong id="generationTps">-</strong>
+          </div>
+          <div>
+            <span>Peak memory</span>
+            <strong id="peakMemory">-</strong>
+          </div>
+          <div>
+            <span>Load</span>
+            <strong id="loadTime">-</strong>
+          </div>
+          <div>
+            <span>Total</span>
+            <strong id="totalTime">-</strong>
+          </div>
+          <div>
+            <span>Finish</span>
+            <strong id="finishReason">-</strong>
+          </div>
+        </section>
+
+        <div class="outputs">
+          <section class="block">
+            <div class="block-head">
+              <h3>Output</h3>
+              <button id="copyOutput" type="button">Copy</button>
+            </div>
+            <pre id="output"></pre>
+          </section>
+
+          <section class="block">
+            <div class="block-head">
+              <h3>Parsed JSON</h3>
+              <span id="jsonStatus">Waiting</span>
+            </div>
+            <pre id="jsonOutput"></pre>
+          </section>
+        </div>
+
+        <section class="block logs">
+          <div class="block-head">
+            <h3>Progress</h3>
+            <span id="elapsed">No run yet</span>
+          </div>
+          <pre id="logs"></pre>
+        </section>
+      </section>
+    </main>
+
+    <main class="shell tab-panel" id="dataTab">
+      <section class="panel controls">
+        <form id="dataForm">
+          <label class="field compact">
+            <span>Base model directory</span>
+            <div class="path-picker">
+              <input id="dataModelDir" type="text" placeholder="Use default model">
+              <button class="picker-button" type="button" data-target="dataModelDir">Browse</button>
+            </div>
+          </label>
+
+          <label class="field compact">
+            <span>Source docs directory</span>
+            <div class="path-picker">
+              <input id="docsDir" type="text" value="domain_docs">
+              <button class="picker-button" type="button" data-target="docsDir">Browse</button>
+            </div>
+          </label>
+
+          <label class="field compact">
+            <span>Output data directory</span>
+            <div class="path-picker">
+              <input id="outputDataDir" type="text" value="data/finetune">
+              <button class="picker-button" type="button" data-target="outputDataDir">Browse</button>
+            </div>
+          </label>
+
+          <div class="settings">
+            <label class="field">
+              <span>Examples/chunk</span>
+              <input id="examplesPerChunk" type="number" min="1" max="20" value="4">
+            </label>
+
+            <label class="field">
+              <span>Max chunks</span>
+              <input id="maxChunks" type="number" min="1" value="20">
+            </label>
+
+            <label class="field">
+              <span>Chunk chars</span>
+              <input id="chunkChars" type="number" min="500" value="2500">
+            </label>
+          </div>
+
+          <div class="settings">
+            <label class="field">
+              <span>Validation split</span>
+              <input id="validRatio" type="number" min="0" max="0.8" step="0.05" value="0.15">
+            </label>
+
+            <label class="field">
+              <span>Test split</span>
+              <input id="testRatio" type="number" min="0" max="0.8" step="0.05" value="0.10">
+            </label>
+
+            <label class="field">
+              <span>Max tokens</span>
+              <input id="dataMaxTokens" type="number" min="128" max="8192" value="1800">
+            </label>
+          </div>
+
+          <div class="settings">
+            <label class="field">
+              <span>Temperature</span>
+              <input id="dataTemp" type="number" min="0" max="1.5" step="0.05" value="0">
+            </label>
+
+            <span class="field-spacer"></span>
+            <span class="field-spacer"></span>
+          </div>
+
+          <label class="toggle">
+            <input id="overwriteData" type="checkbox" checked>
+            <span>Overwrite existing JSONL files</span>
+          </label>
+
+          <div class="actions">
+            <button id="generateDataButton" type="submit">Generate</button>
+            <button id="stopDataButton" type="button" disabled>Stop</button>
+            <button id="clearDataButton" type="button">Clear</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel monitor" id="dataMonitor">
+        <div class="progress-head">
+          <div>
+            <h2 id="dataState">Idle</h2>
+            <p id="dataStatus">Ready</p>
+          </div>
+          <span id="dataProgressText">0%</span>
+        </div>
+        <progress id="dataProgressBar" max="100" value="0"></progress>
+
+        <section class="metrics" aria-label="Dataset generation statistics">
+          <div>
+            <span>Docs</span>
+            <strong id="dataDocs">-</strong>
+          </div>
+          <div>
+            <span>Chunks</span>
+            <strong id="dataChunks">-</strong>
+          </div>
+          <div>
+            <span>Processed</span>
+            <strong id="dataProcessed">-</strong>
+          </div>
+          <div>
+            <span>Examples</span>
+            <strong id="dataExamples">-</strong>
+          </div>
+          <div>
+            <span>Train</span>
+            <strong id="dataTrainCount">-</strong>
+          </div>
+          <div>
+            <span>Valid</span>
+            <strong id="dataValidCount">-</strong>
+          </div>
+          <div>
+            <span>Test</span>
+            <strong id="dataTestCount">-</strong>
+          </div>
+          <div>
+            <span>Total</span>
+            <strong id="dataTotalTime">-</strong>
+          </div>
+        </section>
+
+        <div class="outputs">
+          <section class="block">
+            <div class="block-head">
+              <h3>Generated Preview</h3>
+              <span id="dataPreviewStatus">Waiting</span>
+            </div>
+            <pre id="dataPreview"></pre>
+          </section>
+
+          <section class="block">
+            <div class="block-head">
+              <h3>Output Files</h3>
+              <span id="dataFilesStatus">Waiting</span>
+            </div>
+            <pre id="dataFiles"></pre>
+          </section>
+        </div>
+
+        <section class="block logs">
+          <div class="block-head">
+            <h3>Generation Log</h3>
+            <span id="dataElapsed">No run yet</span>
+          </div>
+          <pre id="dataLogs"></pre>
+        </section>
+      </section>
+    </main>
+
+    <main class="shell tab-panel" id="modelTab">
+      <section class="panel controls">
+        <form id="trainForm">
+          <label class="field compact">
+            <span>Base model directory</span>
+            <div class="path-picker">
+              <input id="trainModelDir" type="text" placeholder="Use default model">
+              <button class="picker-button" type="button" data-target="trainModelDir">Browse</button>
+            </div>
+          </label>
+
+          <label class="field compact">
+            <span>Training data directory</span>
+            <div class="path-picker">
+              <input id="trainDataDir" type="text" value="data/finetune">
+              <button class="picker-button" type="button" data-target="trainDataDir">Browse</button>
+            </div>
+          </label>
+
+          <label class="field compact">
+            <span>Adapter output directory</span>
+            <div class="path-picker">
+              <input id="adapterPath" type="text" value="adapters/domain-lora">
+              <button class="picker-button" type="button" data-target="adapterPath">Browse</button>
+            </div>
+          </label>
+
+          <section class="preset-panel" aria-label="Training presets">
+            <div class="preset-head">
+              <span>Training presets</span>
+              <small id="presetStatus">Manual</small>
+            </div>
+            <div class="preset-grid">
+              <button class="preset-button" type="button" data-preset="m1-safe">M1 Safe</button>
+              <button class="preset-button" type="button" data-preset="m1-plus">M1 +1</button>
+              <button class="preset-button" type="button" data-preset="m1-strong">M1 +2</button>
+              <button class="preset-button" type="button" data-preset="m4-safe">M4 Safe</button>
+              <button class="preset-button" type="button" data-preset="m4-plus">M4 +1</button>
+              <button class="preset-button" type="button" data-preset="m4-strong">M4 +2</button>
+            </div>
+          </section>
+
+          <div class="settings">
+            <label class="field">
+              <span>Type</span>
+              <select id="fineTuneType">
+                <option value="lora" selected>LoRA</option>
+                <option value="dora">DoRA</option>
+                <option value="full">Full</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Optimizer</span>
+              <select id="optimizer">
+                <option value="adam">Adam</option>
+                <option value="adamw">AdamW</option>
+                <option value="sgd" selected>SGD</option>
+                <option value="adafactor">Adafactor</option>
+              </select>
+            </label>
+
+            <label class="field">
+              <span>Iterations</span>
+              <input id="trainIters" type="number" min="1" value="20">
+            </label>
+          </div>
+
+          <div class="settings">
+            <label class="field">
+              <span>Batch size</span>
+              <input id="batchSize" type="number" min="1" value="1">
+            </label>
+
+            <label class="field">
+              <span>Learning rate</span>
+              <input id="learningRate" type="number" min="0" step="0.000001" value="0.00001">
+            </label>
+
+            <label class="field">
+              <span>Layers</span>
+              <input id="numLayers" type="number" min="-1" value="1">
+            </label>
+          </div>
+
+          <div class="settings">
+            <label class="field">
+              <span>Max sequence</span>
+              <input id="maxSeqLength" type="number" min="128" value="256">
+            </label>
+
+            <label class="field">
+              <span>Report every</span>
+              <input id="stepsPerReport" type="number" min="1" value="5">
+            </label>
+
+            <label class="field">
+              <span>Evaluate every</span>
+              <input id="stepsPerEval" type="number" min="1" value="20">
+            </label>
+          </div>
+
+          <div class="settings">
+            <label class="field">
+              <span>Save every</span>
+              <input id="saveEvery" type="number" min="1" value="20">
+            </label>
+
+            <label class="field">
+              <span>Validation batches</span>
+              <input id="valBatches" type="number" min="-1" value="1">
+            </label>
+
+            <span class="field-spacer"></span>
+          </div>
+
+          <label class="toggle">
+            <input id="maskPrompt" type="checkbox" checked>
+            <span>Mask prompt</span>
+          </label>
+
+          <label class="toggle">
+            <input id="gradCheckpoint" type="checkbox" checked>
+            <span>Gradient checkpointing</span>
+          </label>
+
+          <label class="toggle">
+            <input id="testAfterTrain" type="checkbox">
+            <span>Test after training</span>
+          </label>
+
+          <div class="actions">
+            <button id="trainButton" type="submit">Train</button>
+            <button id="stopTrainButton" type="button" disabled>Stop</button>
+            <button id="clearTrainButton" type="button">Clear</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel monitor" id="trainMonitor">
+        <div class="progress-head">
+          <div>
+            <h2 id="trainState">Idle</h2>
+            <p id="trainStatus">Ready</p>
+          </div>
+          <span id="trainProgressText">0%</span>
+        </div>
+        <progress id="trainProgressBar" max="100" value="0"></progress>
+
+        <section class="metrics" aria-label="Fine-tuning statistics">
+          <div>
+            <span>Iteration</span>
+            <strong id="trainIteration">-</strong>
+          </div>
+          <div>
+            <span>Train loss</span>
+            <strong id="trainLoss">-</strong>
+          </div>
+          <div>
+            <span>Validation loss</span>
+            <strong id="valLoss">-</strong>
+          </div>
+          <div>
+            <span>Tokens/sec</span>
+            <strong id="trainTokensSec">-</strong>
+          </div>
+          <div>
+            <span>Iter/sec</span>
+            <strong id="trainIterSec">-</strong>
+          </div>
+          <div>
+            <span>Trained tokens</span>
+            <strong id="trainedTokens">-</strong>
+          </div>
+          <div>
+            <span>Peak memory</span>
+            <strong id="trainPeakMemory">-</strong>
+          </div>
+          <div>
+            <span>Total</span>
+            <strong id="trainTotalTime">-</strong>
+          </div>
+        </section>
+
+        <section class="block logs">
+          <div class="block-head">
+            <h3>Training Log</h3>
+            <span id="trainElapsed">No run yet</span>
+          </div>
+          <pre id="trainLogs"></pre>
+        </section>
+
+        <section class="block">
+          <div class="block-head">
+            <h3>Adapter</h3>
+            <span id="adapterStatus">Waiting</span>
+          </div>
+          <pre id="adapterOutput"></pre>
+        </section>
+      </section>
+    </main>
+
+    <script src="./renderer.js"></script>
+  </body>
+</html>
